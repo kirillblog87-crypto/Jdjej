@@ -1,0 +1,526 @@
+name: Build bug-pet
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: fmctools/apps
+      - name: Add the bug app
+        run: |
+          mkdir -p apps/bug-pet/src
+          cat > apps/bug-pet/Cargo.toml <<'EOF_BUG_0'
+          [package]
+          name = "bug-pet"
+          edition.workspace = true
+          license.workspace = true
+          version.workspace = true
+
+          [dependencies]
+          cmf-wp2-app.workspace = true
+          cmf-wp2-ui.workspace = true
+
+          [[bin]]
+          name = "bug-pet"
+          bench = false
+          EOF_BUG_0
+          cat > apps/bug-pet/store.toml <<'EOF_BUG_1'
+          name = "Lemon Bug"
+          summary = "A full-screen Tamagotchi: feed, play with and put to bed your lemon-eating bug"
+          version = "0.1.0"
+          author = "Me"
+          screenshots = []
+          EOF_BUG_1
+          cat > apps/bug-pet/store.md <<'EOF_BUG_2'
+          A pocket pet for your wrist. The lemon bug gets hungry, bored and sleepy. Tap FEED, PLAY or SLEEP to look after it.
+          The three bars under the buttons show food, fun and energy. Your pet is kept on the watch.
+
+          Press the crown or swipe right to leave.
+
+          ## Requirements
+
+          The [patched firmware](/firmware) and the [App Loader](/firmware).
+          EOF_BUG_2
+          cat > apps/bug-pet/icon.svg <<'EOF_BUG_3'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+            <defs>
+              <linearGradient id="bg" x1="0.2" y1="0" x2="0.8" y2="1"><stop offset="0" stop-color="#2b2b44"/><stop offset="1" stop-color="#12121c"/></linearGradient>
+            </defs>
+            <circle cx="48" cy="48" r="48" fill="url(#bg)"/>
+            <rect x="26" y="64" width="44" height="3" fill="#000" fill-opacity="0.35"/>
+            <g fill="#D6804A">
+              <rect x="30" y="58" width="6" height="9"/><rect x="40" y="58" width="6" height="11"/>
+              <rect x="50" y="58" width="6" height="11"/><rect x="60" y="58" width="6" height="9"/>
+              <rect x="20" y="42" width="6" height="10"/><rect x="70" y="42" width="6" height="10"/>
+            </g>
+            <rect x="26" y="26" width="44" height="34" fill="#F4A261"/>
+            <rect x="26" y="26" width="44" height="3" fill="#FFBE82"/>
+            <rect x="66" y="29" width="4" height="31" fill="#D6804A"/>
+            <rect x="33" y="36" width="9" height="9" fill="#141418"/><rect x="53" y="39" width="7" height="7" fill="#141418"/>
+            <rect x="35" y="38" width="3" height="3" fill="#fff"/><rect x="55" y="41" width="2" height="2" fill="#fff"/>
+            <rect x="42" y="50" width="12" height="2" fill="#141418"/>
+            <rect x="40" y="48" width="2" height="2" fill="#141418"/><rect x="54" y="48" width="2" height="2" fill="#141418"/>
+          </svg>
+          EOF_BUG_3
+          cat > apps/bug-pet/src/game.rs <<'EOF_BUG_4'
+          // The pet itself: no Api, so `cargo test` runs it on the host. One `second` is one tick of life.
+
+          pub const MAX: u8 = 100;
+
+          #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+          pub enum Mood {
+              Happy,
+              Hungry,
+              Bored,
+              Tired,
+              Asleep,
+          }
+
+          #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+          pub struct Pet {
+              pub food: u8,
+              pub fun: u8,
+              pub energy: u8,
+              pub asleep: bool,
+              pub ticks: u32,
+          }
+
+          impl Pet {
+              pub fn new() -> Self {
+                  Pet { food: 80, fun: 70, energy: 90, asleep: false, ticks: 0 }
+              }
+
+              pub fn decode(b: &[u8]) -> Self {
+                  if b.len() >= 3 {
+                      Pet { food: b[0].min(MAX), fun: b[1].min(MAX), energy: b[2].min(MAX), asleep: false, ticks: 0 }
+                  } else {
+                      Pet::new()
+                  }
+              }
+
+              pub fn encode(&self) -> [u8; 3] {
+                  [self.food, self.fun, self.energy]
+              }
+
+              fn stats(&self) -> (u8, u8, u8, bool) {
+                  (self.food, self.fun, self.energy, self.asleep)
+              }
+
+              /// One second passes. Returns true when something on screen besides the bounce changed.
+              pub fn second(&mut self) -> bool {
+                  let before = self.stats();
+                  self.ticks = self.ticks.wrapping_add(1);
+                  let t = self.ticks;
+                  if self.asleep {
+                      if t % 3 == 0 {
+                          self.energy = (self.energy + 1).min(MAX);
+                      }
+                      if t % 12 == 0 {
+                          self.food = self.food.saturating_sub(1);
+                      }
+                      if self.energy >= MAX {
+                          self.asleep = false;
+                      }
+                  } else {
+                      if t % 8 == 0 {
+                          self.food = self.food.saturating_sub(1);
+                      }
+                      if t % 10 == 0 {
+                          self.fun = self.fun.saturating_sub(1);
+                      }
+                      if t % 15 == 0 {
+                          self.energy = self.energy.saturating_sub(1);
+                      }
+                  }
+                  self.stats() != before
+              }
+
+              pub fn feed(&mut self) -> bool {
+                  if self.asleep || self.food >= MAX {
+                      return false;
+                  }
+                  self.food = (self.food + 25).min(MAX);
+                  true
+              }
+
+              pub fn play(&mut self) -> bool {
+                  if self.asleep || self.energy < 10 {
+                      return false;
+                  }
+                  self.fun = (self.fun + 25).min(MAX);
+                  self.energy = self.energy.saturating_sub(8);
+                  self.food = self.food.saturating_sub(4);
+                  true
+              }
+
+              pub fn toggle_sleep(&mut self) {
+                  self.asleep = !self.asleep;
+              }
+
+              pub fn mood(&self) -> Mood {
+                  if self.asleep {
+                      Mood::Asleep
+                  } else if self.food < 25 {
+                      Mood::Hungry
+                  } else if self.energy < 25 {
+                      Mood::Tired
+                  } else if self.fun < 25 {
+                      Mood::Bored
+                  } else {
+                      Mood::Happy
+                  }
+              }
+          }
+
+          #[cfg(test)]
+          mod tests {
+              use super::*;
+
+              #[test]
+              fn hunger_grows_and_feeding_helps() {
+                  let mut p = Pet::new();
+                  for _ in 0..400 {
+                      p.second();
+                  }
+                  assert!(p.food < 40);
+                  assert!(p.feed());
+                  assert!(p.food >= 25);
+              }
+
+              #[test]
+              fn sleeping_restores_energy_and_wakes() {
+                  let mut p = Pet::new();
+                  p.energy = 10;
+                  p.toggle_sleep();
+                  assert_eq!(p.mood(), Mood::Asleep);
+                  for _ in 0..400 {
+                      p.second();
+                  }
+                  assert!(!p.asleep);
+                  assert_eq!(p.energy, MAX);
+              }
+
+              #[test]
+              fn blob_round_trips() {
+                  let p = Pet { food: 12, fun: 34, energy: 56, asleep: true, ticks: 9 };
+                  let q = Pet::decode(&p.encode());
+                  assert_eq!((q.food, q.fun, q.energy), (12, 34, 56));
+                  assert_eq!(Pet::decode(&[]), Pet::new());
+              }
+          }
+          EOF_BUG_4
+          cat > apps/bug-pet/src/view.rs <<'EOF_BUG_5'
+          // Drawing, through cmf-wp2-ui's Surface. The bug is pixel art made of plain rectangles. The bug's area and the
+          // buttons' area are repainted separately, so a bounce does not flash the buttons.
+
+          use crate::game::{MAX, Mood, Pet};
+          use cmf_wp2_ui::color::rgb565;
+          use cmf_wp2_ui::font::{self, HEIGHT};
+          use cmf_wp2_ui::Surface;
+
+          pub const SIZE: i32 = 466;
+          const CX: i32 = SIZE / 2;
+
+          const BG: u16 = rgb565(16, 16, 26);
+          const GREY: u16 = rgb565(150, 150, 168);
+          const WHITE: u16 = 0xFFFF;
+          const DARK: u16 = rgb565(20, 20, 24);
+          const ORANGE: u16 = rgb565(244, 162, 97);
+          const ORANGE_D: u16 = rgb565(214, 128, 74);
+          const ORANGE_L: u16 = rgb565(255, 192, 132);
+          const CHEEK: u16 = rgb565(255, 128, 120);
+          const TONGUE: u16 = rgb565(230, 90, 100);
+          const SHADOW: u16 = rgb565(30, 30, 44);
+          const TRACK: u16 = rgb565(44, 44, 60);
+          const RED: u16 = rgb565(235, 80, 80);
+          const C_FEED: u16 = rgb565(255, 190, 90);
+          const C_PLAY: u16 = rgb565(120, 210, 130);
+          const C_SLEEP: u16 = rgb565(150, 160, 255);
+
+          const BODY_Y: i32 = 100;
+          const GROUND: i32 = 284;
+
+          const BTN_X: [i32; 3] = [99, 191, 283];
+          const BTN_W: i32 = 84;
+          const BTN_Y: i32 = 334;
+          const BTN_H: i32 = 44;
+          const BAR_Y: i32 = 390;
+          const BAR_H: i32 = 8;
+
+          #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+          pub enum Button {
+              Feed,
+              Play,
+              Sleep,
+          }
+
+          /// Which button a tap at (x, y) lands on. The tap zone is a little taller than the button.
+          pub fn hit(x: i32, y: i32) -> Option<Button> {
+              if y < BTN_Y - 12 || y > BAR_Y + BAR_H + 6 {
+                  return None;
+              }
+              let all = [Button::Feed, Button::Play, Button::Sleep];
+              for i in 0..3 {
+                  if x >= BTN_X[i] - 4 && x < BTN_X[i] + BTN_W + 4 {
+                      return Some(all[i]);
+                  }
+              }
+              None
+          }
+
+          fn bug(s: &mut impl Surface, mood: Mood, cx: i32, y: i32) {
+              let x = cx - 90;
+              // ears
+              s.rect(x - 18, y + 52, 18, 36, ORANGE_D);
+              s.rect(x + 180, y + 52, 18, 36, ORANGE_D);
+              // legs, a little uneven
+              let legs = [(10, 40), (52, 46), (106, 46), (148, 40)];
+              for (dx, h) in legs {
+                  s.rect(x + dx, y + 140, 22, h, ORANGE_D);
+                  s.rect(x + dx, y + 140, 7, h, ORANGE);
+              }
+              // body with a light top and a dark side
+              s.rect(x, y, 180, 140, ORANGE);
+              s.rect(x, y, 180, 10, ORANGE_L);
+              s.rect(x + 166, y + 10, 14, 130, ORANGE_D);
+              // two square eyes, different sizes
+              let (lx, ly, ls) = (x + 30, y + 42, 36);
+              let (rx, ry, rs) = (x + 114, y + 52, 26);
+              match mood {
+                  Mood::Asleep | Mood::Tired => {
+                      s.rect(lx, ly + ls - 8, ls, 6, DARK);
+                      s.rect(rx, ry + rs - 8, rs, 6, DARK);
+                  }
+                  Mood::Bored => {
+                      s.rect(lx, ly + ls / 2, ls, ls / 2, DARK);
+                      s.rect(rx, ry + rs / 2, rs, rs / 2, DARK);
+                  }
+                  _ => {
+                      s.rect(lx, ly, ls, ls, DARK);
+                      s.rect(rx, ry, rs, rs, DARK);
+                      s.rect(lx + 7, ly + 7, 10, 10, WHITE);
+                      s.rect(rx + 6, ry + 6, 8, 8, WHITE);
+                  }
+              }
+              // mouth
+              let mx = x + 90;
+              match mood {
+                  Mood::Happy => {
+                      s.rect(mx - 15, y + 104, 30, 6, DARK);
+                      s.rect(mx - 21, y + 98, 6, 6, DARK);
+                      s.rect(mx + 15, y + 98, 6, 6, DARK);
+                      s.rect(x + 12, y + 88, 18, 12, CHEEK);
+                      s.rect(x + 144, y + 88, 18, 12, CHEEK);
+                  }
+                  Mood::Hungry => {
+                      s.rect(mx - 14, y + 98, 28, 22, DARK);
+                      s.rect(mx - 8, y + 112, 16, 8, TONGUE);
+                  }
+                  Mood::Asleep => {
+                      s.rect(mx - 8, y + 104, 16, 10, DARK);
+                  }
+                  _ => {
+                      s.rect(mx - 14, y + 106, 28, 6, DARK);
+                  }
+              }
+          }
+
+          /// The pet's area. `phase` flips every second: the bug hops up and down.
+          pub fn bug_part(s: &mut impl Surface, pet: &Pet, phase: bool) {
+              s.rect(0, 62, SIZE, 238, BG);
+              let mood = pet.mood();
+              let y = if phase && mood != Mood::Asleep { BODY_Y - 8 } else { BODY_Y };
+              s.rect(CX - 84, GROUND + 6, 168, 6, SHADOW);
+              bug(s, mood, CX, y);
+              if mood == Mood::Asleep {
+                  let zy = if phase { 76 } else { 70 };
+                  font::draw(s, CX + 100, zy, "Zzz", GREY);
+              }
+          }
+
+          fn pill(s: &mut impl Surface, x: i32, y: i32, w: i32, h: i32, c: u16) {
+              s.rect(x, y, w, h, c);
+              for (cx, cy) in [(x, y), (x + w - 6, y), (x, y + h - 6), (x + w - 6, y + h - 6)] {
+                  s.rect(cx, cy, 6, 6, BG);
+              }
+          }
+
+          fn bar(s: &mut impl Surface, x: i32, v: u8, c: u16) {
+              s.rect(x, BAR_Y, BTN_W, BAR_H, TRACK);
+              let w = BTN_W * v.min(MAX) as i32 / MAX as i32;
+              if w > 0 {
+                  s.rect(x, BAR_Y, w, BAR_H, if v < 25 { RED } else { c });
+              }
+          }
+
+          fn message(mood: Mood) -> &'static str {
+              match mood {
+                  Mood::Happy => "I'm happy!",
+                  Mood::Hungry => "I'm hungry...",
+                  Mood::Bored => "Play with me!",
+                  Mood::Tired => "So sleepy...",
+                  Mood::Asleep => "Shh, sleeping",
+              }
+          }
+
+          /// The line of words, the three buttons and the three bars.
+          pub fn stats_part(s: &mut impl Surface, pet: &Pet) {
+              s.rect(0, 300, SIZE, 108, BG);
+              font::centre(s, CX, 304, message(pet.mood()), WHITE);
+              let sleep_label = if pet.asleep { "WAKE" } else { "SLEEP" };
+              let labels = ["FEED", "PLAY", sleep_label];
+              let colors = [C_FEED, C_PLAY, C_SLEEP];
+              let values = [pet.food, pet.fun, pet.energy];
+              for i in 0..3 {
+                  pill(s, BTN_X[i], BTN_Y, BTN_W, BTN_H, colors[i]);
+                  font::centre(s, BTN_X[i] + BTN_W / 2, BTN_Y + (BTN_H - HEIGHT) / 2 + 1, labels[i], DARK);
+                  bar(s, BTN_X[i], values[i], colors[i]);
+              }
+          }
+
+          /// The whole screen.
+          pub fn full(s: &mut impl Surface, pet: &Pet, phase: bool) {
+              s.rect(0, 0, SIZE, SIZE, BG);
+              font::centre(s, CX, 36, "LEMON BUG", GREY);
+              bug_part(s, pet, phase);
+              stats_part(s, pet);
+          }
+          EOF_BUG_5
+          cat > apps/bug-pet/src/main.rs <<'EOF_BUG_6'
+          #![cfg_attr(any(target_os = "none", wp2_sim), no_main, cfg_attr(target_os = "none", no_std))]
+
+          #[cfg_attr(not(any(target_os = "none", wp2_sim)), allow(dead_code))]
+          mod game;
+          #[cfg_attr(not(any(target_os = "none", wp2_sim)), allow(dead_code))]
+          mod view;
+
+          #[cfg(not(any(target_os = "none", wp2_sim)))]
+          fn main() {}
+
+          #[cfg(any(target_os = "none", wp2_sim))]
+          mod device {
+              use crate::game::Pet;
+              use crate::view::{Button, bug_part, full, hit, stats_part};
+              use cmf_wp2_app::{Api, BUTTON, PAUSE, RESUME, TOUCH_DOWN};
+              use cmf_wp2_ui::haptic::{Motor, TICK};
+
+              cmf_wp2_app::entry!(main);
+              cmf_wp2_app::app_icon!();
+
+              /// One second of the pet's life.
+              const SECOND_MS: u32 = 1000;
+              /// The pet is saved this often (in seconds), and after every tap.
+              const SAVE_EVERY: u32 = 30;
+
+              fn due(now: u32, at: u32) -> bool {
+                  (now.wrapping_sub(at) as i32) >= 0
+              }
+
+              // true on RESUME, false on BUTTON
+              fn paused(api: &Api) -> bool {
+                  loop {
+                      match api.event(u32::MAX).map(|e| e.kind) {
+                          Some(RESUME) => return true,
+                          Some(BUTTON) => return false,
+                          _ => {}
+                      }
+                  }
+              }
+
+              fn main(api: &'static Api) -> i32 {
+                  let mut screen = api;
+                  let mut motor = Motor::new(api); // dropped on return: the motor goes off
+                  let mut blob = [0u8; 8];
+                  let n = api.load(&mut blob);
+                  let mut pet = if n > 0 { Pet::decode(&blob[..n as usize]) } else { Pet::new() };
+                  let mut phase = false;
+                  full(&mut screen, &pet, phase);
+                  api.show();
+                  api.keep_screen_on(true);
+                  let mut next = api.now().wrapping_add(SECOND_MS);
+                  loop {
+                      motor.update();
+                      let now = api.now();
+                      let left = (next.wrapping_sub(now) as i32).max(0) as u32;
+                      let wait = motor.wait().map_or(left, |m| m.min(left));
+                      if let Some(e) = api.event(wait) {
+                          match e.kind {
+                              BUTTON => {
+                                  api.save(&pet.encode());
+                                  api.keep_screen_on(false);
+                                  return 0;
+                              }
+                              PAUSE => {
+                                  motor.off();
+                                  api.save(&pet.encode());
+                                  api.keep_screen_on(false);
+                                  if !paused(api) {
+                                      return 0;
+                                  }
+                                  api.keep_screen_on(true);
+                                  full(&mut screen, &pet, phase);
+                                  api.show();
+                                  next = api.now().wrapping_add(SECOND_MS);
+                              }
+                              TOUCH_DOWN => {
+                                  if let Some(b) = hit(e.x as i32, e.y as i32) {
+                                      let done = match b {
+                                          Button::Feed => pet.feed(),
+                                          Button::Play => pet.play(),
+                                          Button::Sleep => {
+                                              pet.toggle_sleep();
+                                              true
+                                          }
+                                      };
+                                      if done {
+                                          motor.play(TICK);
+                                          api.save(&pet.encode());
+                                          bug_part(&mut screen, &pet, phase);
+                                          stats_part(&mut screen, &pet);
+                                          api.show();
+                                      }
+                                  }
+                              }
+                              _ => {}
+                          }
+                          continue;
+                      }
+                      let now = api.now();
+                      if !due(now, next) {
+                          continue; // the motor's deadline, not a second
+                      }
+                      next = now.wrapping_add(SECOND_MS);
+                      let changed = pet.second();
+                      phase = !phase;
+                      bug_part(&mut screen, &pet, phase);
+                      if changed {
+                          stats_part(&mut screen, &pet);
+                      }
+                      if pet.ticks % SAVE_EVERY == 0 {
+                          api.save(&pet.encode());
+                      }
+                      api.show();
+                  }
+              }
+          }
+          EOF_BUG_6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabi
+          components: llvm-tools
+      - name: Put resvg on PATH
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/resvg.tar.gz" \
+            https://github.com/linebender/resvg/releases/download/v0.49.0/resvg-linux-x86_64.tar.gz
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/resvg.tar.gz" -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: astral-sh/setup-uv@v10.3.3
+      - run: make build APP=bug-pet
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bug-pet
+          path: target/bug-pet.wp2app
+          if-no-files-found: error
